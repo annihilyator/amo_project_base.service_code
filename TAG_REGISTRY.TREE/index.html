@@ -6,7 +6,14 @@
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
 <style>
   html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #fff; }
-  #wrap { padding: 16px; overflow: auto; height: 100%; box-sizing: border-box; }
+  #wrap { padding: 16px 16px 56px; overflow: auto; height: 100%; box-sizing: border-box; }
+  #desc { position: fixed; left: 0; right: 0; bottom: 0; min-height: 22px; padding: 10px 16px; background: #f7f8fa; border-top: 1px solid #d0d7e2; font-size: 14px; color: #333; box-sizing: border-box; }
+  #desc b { margin-right: 8px; }
+  #desc { text-align: center; }
+  #desc.showing { text-align: right; }
+  #desc p { margin: 0; }
+  #desc p + p { margin-top: 4px; }
+  #desc.empty { color: #8a93a0; }
   #forest { display: flex; align-items: flex-start; gap: 48px; width: max-content; }
   .tree { position: relative; flex: none; }
   .tree svg { position: absolute; left: 0; top: 0; pointer-events: none; }
@@ -21,6 +28,7 @@
 </style>
 </head>
 <body>
+<div id="desc" class="empty"><p>Hover over a tag to see its description.</p><p>Double-click a tag to show it in the table.</p></div>
 <div id="wrap"><div id="forest"></div><div id="msg"></div></div>
 <script>
 const NODE_H = 30, H_GAP = 16, V_GAP = 44;
@@ -32,8 +40,9 @@ let lastRecords = [];
 grist.ready({
   requiredAccess: 'read table',
   columns: [
-    { name: 'tag', title: 'Tag', type: 'Any' },
-    { name: 'set_superior_tag', title: 'Superior tag', type: 'Any', optional: true }
+    { name: 'tag', title: 'Tag (Required)', type: 'Any' },
+    { name: 'set_superior_tag', title: 'Superior tag (Required)', type: 'Any' },
+    { name: 'description', title: 'Description (Optional)', type: 'Any', optional: true }
   ]
 });
 grist.onRecords((records, mappings) => {
@@ -44,6 +53,16 @@ grist.onRecord(rec => {
   document.querySelectorAll('.node').forEach(n =>
     n.classList.toggle('sel', rec && String(n.dataset.id) === String(rec.id)));
 });
+
+function showDesc(n) {
+  const el = document.getElementById('desc');
+  if (!n) { el.className = 'empty'; el.innerHTML = '<p>Hover over a tag to see its description.</p><p>Double-click a tag to show it in the table.</p>'; return; }
+  el.innerHTML = '';
+  const b = document.createElement('b'); b.textContent = n.name;
+  el.appendChild(b);
+  el.appendChild(document.createTextNode(n.desc || '(no description)'));
+  el.className = 'showing' + (n.desc ? '' : ' empty');
+}
 
 function textOf(v) {
   if (v === null || v === undefined) return '';
@@ -63,7 +82,7 @@ function render(records, mappings) {
   for (const r of rows) {
     const name = textOf(r.tag);
     if (!name) continue;
-    const n = { id: r.id, name, supRaw: r.set_superior_tag, children: [], parent: null };
+    const n = { id: r.id, name, desc: textOf(r.description), supRaw: r.set_superior_tag, children: [], parent: null };
     nodes.push(n); byId.set(r.id, n);
     if (!byName.has(name)) byName.set(name, n);
   }
@@ -136,7 +155,9 @@ function drawTree(root) {
     d.className = 'node' + (n === root ? ' root' : '');
     d.textContent = n.name; d.dataset.id = n.id;
     d.style.width = n.w + 'px'; d.style.left = (n.cx - n.w / 2) + 'px'; d.style.top = n.y + 'px';
-    d.onclick = () => grist.setCursorPos({ rowId: n.id });
+    d.onmouseenter = () => showDesc(n);
+    d.onmouseleave = () => showDesc(null);
+    d.ondblclick = () => grist.setCursorPos({ rowId: n.id });
     el.appendChild(d);
   }
   return el;
