@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Tag Tree</title>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; background: #fff; }
+  #wrap { padding: 16px; overflow: auto; height: 100%; box-sizing: border-box; }
+  #forest { display: flex; align-items: flex-start; gap: 48px; width: max-content; }
+  .tree { position: relative; flex: none; }
+  .tree svg { position: absolute; left: 0; top: 0; pointer-events: none; }
+  .node {
+    position: absolute; box-sizing: border-box; height: 30px; line-height: 28px;
+    padding: 0 12px; border: 1px solid #8a9ab0; border-radius: 6px; background: #f1f5fa;
+    white-space: nowrap; text-align: center; font-size: 14px; cursor: pointer;
+  }
+  .node.root { background: #dce8f8; border-color: #4a78b5; font-weight: 600; }
+  .node.sel { outline: 2px solid #f0a020; }
+  #msg { color: #a33; padding: 16px; }
+</style>
+</head>
+<body>
+<div id="wrap"><div id="forest"></div><div id="msg"></div></div>
+<script>
+const NODE_H = 30, H_GAP = 16, V_GAP = 44;
+const cmp = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }) || (a < b ? -1 : a > b ? 1 : 0);
+const measureCtx = document.createElement('canvas').getContext('2d');
+measureCtx.font = '600 14px system-ui, sans-serif';
+let lastRecords = [];
+
+grist.ready({
+  requiredAccess: 'read table',
+  columns: [
+    { name: 'tag', title: 'Tag', type: 'Any' },
+    { name: 'set_superior_tag', title: 'Superior tag', type: 'Any', optional: true }
+  ]
+});
+grist.onRecords((records, mappings) => {
+  lastRecords = records;
+  render(records, mappings);
+});
+grist.onRecord(rec => {
+  document.querySelectorAll('.node').forEach(n =>
+    n.classList.toggle('sel', rec && String(n.dataset.id) === String(rec.id)));
+});
+
+function textOf(v) {
+  if (v === null || v === undefined) return '';
+  if (Array.isArray(v)) return v.length && v[0] !== 'L' ? textOf(v[0]) : (v.length > 1 ? textOf(v[1]) : '');
+  return String(v).trim();
+}
+
+function render(records, mappings) {
+  const forest = document.getElementById('forest');
+  const msg = document.getElementById('msg');
+  forest.innerHTML = ''; msg.textContent = '';
+  const rows = grist.mapColumnNames(records, mappings);
+  if (!rows) { msg.textContent = 'Please map the "tag" column in the widget settings.'; return; }
+
+  // Build nodes
+  const byId = new Map(), byName = new Map(), nodes = [];
+  for (const r of rows) {
+    const name = textOf(r.tag);
+    if (!name) continue;
+    const n = { id: r.id, name, supRaw: r.set_superior_tag, children: [], parent: null };
+    nodes.push(n); byId.set(r.id, n);
+    if (!byName.has(name)) byName.set(name, n);
+  }
+  // Resolve superiors: Reference column gives row id (number); text column gives tag name.
+  for (const n of nodes) {
+    let v = n.supRaw;
+    if (Array.isArray(v)) v = v.length > 1 ? v[1] : null; // e.g. ['L', id] style
+    if (v === null || v === undefined || v === '' || v === 0) continue;
+    let p = null;
+    if (typeof v === 'number') p = byId.get(v);
+    if (!p) p = byName.get(String(v).trim());
+    if (p && p !== n) n.parent = p;
+  }
+  // Break cycles: any node whose ancestor chain loops becomes a root
+  for (const n of nodes) {
+    const seen = new Set([n]); let c = n.parent;
+    while (c) {
+      if (seen.has(c)) { n.parent = null; break; }
+      seen.add(c); c = c.parent;
+    }
+  }
+  for (const n of nodes) if (n.parent) n.parent.children.push(n);
+  const roots = nodes.filter(n => !n.parent).sort((a, b) => cmp(a.name, b.name));
+  const sortRec = n => { n.children.sort((a, b) => cmp(a.name, b.name)); n.children.forEach(sortRec); };
+  roots.forEach(sortRec);
+
+  for (const root of roots) forest.appendChild(drawTree(root));
+}
+
+function layout(n, depth) {
+  n.w = Math.ceil(measureCtx.measureText(n.name).width) + 26;
+  n.depth = depth;
+  n.children.forEach(c => layout(c, depth + 1));
+  const kids = n.children.reduce((s, c) => s + c.sw, 0) + H_GAP * Math.max(0, n.children.length - 1);
+  n.sw = Math.max(n.w, kids);
+}
+function place(n, left) {
+  const kids = n.children.reduce((s, c) => s + c.sw, 0) + H_GAP * Math.max(0, n.children.length - 1);
+  let x = left + (n.sw - kids) / 2;
+  for (const c of n.children) { place(c, x); x += c.sw + H_GAP; }
+  n.cx = left + n.sw / 2;
+  n.y = n.depth * (NODE_H + V_GAP);
+}
+
+function drawTree(root) {
+  layout(root, 0); place(root, 0);
+  const el = document.createElement('div');
+  el.className = 'tree';
+  let maxDepth = 0;
+  const all = [];
+  (function walk(n) { all.push(n); maxDepth = Math.max(maxDepth, n.depth); n.children.forEach(walk); })(root);
+  const W = root.sw, H = (maxDepth + 1) * NODE_H + maxDepth * V_GAP;
+  el.style.width = W + 'px'; el.style.height = H + 'px';
+
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('width', W); svg.setAttribute('height', H);
+  for (const n of all) {
+    for (const c of n.children) {
+      const y1 = n.y + NODE_H, y2 = c.y, ym = (y1 + y2) / 2;
+      const p = document.createElementNS(NS, 'path');
+      p.setAttribute('d', `M${n.cx},${y1} V${ym} H${c.cx} V${y2}`);
+      p.setAttribute('fill', 'none'); p.setAttribute('stroke', '#7d8ca3'); p.setAttribute('stroke-width', '1.5');
+      svg.appendChild(p);
+    }
+  }
+  el.appendChild(svg);
+  for (const n of all) {
+    const d = document.createElement('div');
+    d.className = 'node' + (n === root ? ' root' : '');
+    d.textContent = n.name; d.dataset.id = n.id;
+    d.style.width = n.w + 'px'; d.style.left = (n.cx - n.w / 2) + 'px'; d.style.top = n.y + 'px';
+    d.onclick = () => grist.setCursorPos({ rowId: n.id });
+    el.appendChild(d);
+  }
+  return el;
+}
+</script>
+</body>
+</html>
