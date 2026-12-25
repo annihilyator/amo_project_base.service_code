@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Table Columns Filler</title>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; font-size: 14px; padding: 12px; color: #333; }
+  #status { color: #666; }
+  #status.err { color: #a33; }
+</style>
+</head>
+<body>
+<div id="status">Waiting for data…</div>
+<script>
+const esc = s => s.replace(/([\\`*_{}\[\]<>#|~])/g, '\\$1');
+
+function formatColumn(c) {
+  let t = esc(c.label);
+  if (c.bold && c.italic) t = '***' + t + '***';
+  else if (c.bold) t = '**' + t + '**';
+  else if (c.italic) t = '*' + t + '*';
+  if (c.underline) t = '<u>' + t + '</u>';
+  return t;
+}
+
+const statusEl = document.getElementById('status');
+const setStatus = (t, err) => { statusEl.textContent = t; statusEl.className = err ? 'err' : ''; };
+
+grist.ready({
+  requiredAccess: 'full',
+  columns: [
+    { name: 'name', title: 'Table name (Required)', type: 'Any' },
+    { name: 'columns', title: 'Columns output (Required)', type: 'Any' }
+  ]
+});
+
+const parseOpts = s => { try { return s ? JSON.parse(s) : {}; } catch (e) { return {}; } };
+
+async function loadSchema() {
+  const api = grist.docApi;
+  const [tables, cols, fields] = await Promise.all([
+    api.fetchTable('_grist_Tables'),
+    api.fetchTable('_grist_Tables_column'),
+    api.fetchTable('_grist_Views_section_field')
+  ]);
+
+  const tableById = new Map();
+  const rawSectionToTable = new Map();
+  tables.id.forEach((id, i) => {
+    tableById.set(id, tables.tableId[i]);
+    rawSectionToTable.set(tables.rawViewSectionRef[i], id);
+  });
+
+  // Header style set on a raw-data field overrides the column's own settings
+  const fieldOptsByCol = new Map();
+  fields.id.forEach((id, i) => {
+    if (!rawSectionToTable.has(fields.parentId[i])) return;
+    const o = parseOpts(fields.widgetOptions[i]);
+    if (Object.keys(o).length) fieldOptsByCol.set(fields.colRef[i], o);
+  });
+
+  const byTable = new Map();
+  cols.id.forEach((id, i) => {
+    const colId = cols.colId[i];
+    if (colId === 'manualSort' || colId.startsWith('gristHelper_')) return;
+    const t = tableById.get(cols.parentId[i]);
+    if (!t) return;
+    const o = fieldOptsByCol.get(id) || parseOpts(cols.widgetOptions[i]);
+    if (!byTable.has(t)) byTable.set(t, []);
+    byTable.get(t).push({
+      label: cols.label[i] || colId,
+      pos: cols.parentPos[i],
+      bold: !!o.headerFontBold,
+      italic: !!o.headerFontItalic,
+      underline: !!o.headerFontUnderline
+    });
+  });
+  for (const list of byTable.values()) list.sort((a, b) => a.pos - b.pos);
+  return byTable;
+}
+
+const clean = v => (v === null || v === undefined) ? '' : String(v).trim();
+let busy = false;
+
+grist.onRecords(async (records, mappings) => {
+  if (busy) return;
+  const rows = grist.mapColumnNames(records, mappings);
+  if (!rows) { setStatus('Please map the "name" and "columns" columns in the widget settings.', true); return; }
+  busy = true;
+  try {
+    const schema = await loadSchema();
+    const updates = [];
+    for (const r of rows) {
+      const name = clean(r.name);
+      if (!name) continue;
+      const list = schema.get(name);
+      if (!list) continue;
+      const text = list.map(formatColumn).join('\n');
+      if (text !== clean(r.columns)) updates.push({ id: r.id, fields: { columns: text } });
+    }
+    if (updates.length) await grist.selectedTable.update(updates);
+    const missing = rows.filter(r => clean(r.name) && !schema.has(clean(r.name))).map(r => clean(r.name));
+    setStatus(missing.length
+      ? 'Tables not found in the document: ' + missing.join(', ')
+      : 'Up to date (' + new Date().toLocaleTimeString() + ').', missing.length > 0);
+  } catch (e) {
+    setStatus('Error: ' + e.message, true);
+  } finally {
+    busy = false;
+  }
+});
+</script>
+</body>
+</html>
