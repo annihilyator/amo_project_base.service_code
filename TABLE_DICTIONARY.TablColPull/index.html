@@ -96,7 +96,7 @@ grist.onRecords(async (records, mappings) => {
       if (!name) continue;
       const list = schema.get(name);
       if (!list) continue;
-      const text = list.map(formatColumn).join('\n');
+      const text = list.map(formatColumn).join('  \n');
       if (text !== clean(r.columns)) updates.push({ id: r.id, fields: { columns: text } });
     }
     if (updates.length) await grist.selectedTable.update(updates);
